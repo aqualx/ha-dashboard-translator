@@ -1,0 +1,11 @@
+sync:
+  name: Sync translated dashboards
+  description: Translate and save one target dashboard or all configured target dashboards from the source dashboard.
+  fields:
+    target:
+      name: Target dashboard URL path
+      description: Optional target dashboard url_path (e.g. lovelace-es). Leave empty to sync all configured targets.
+      required: false
+      example: lovelace-es
+      selector:
+        text:

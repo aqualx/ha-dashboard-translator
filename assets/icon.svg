@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="HA Dashboard Translator">
+  <!-- Flat 2D Home Assistant blue house silhouette -->
+  <path
+    d="M256 82c7.2 0 14.2 2.6 19.7 7.4l154 132c11.8 10.1 13.1 27.9 3 39.7-9.3 10.8-25.2 12.9-36.9 5.3V392c0 22.1-17.9 40-40 40H156.2c-22.1 0-40-17.9-40-40V266.4c-11.7 7.6-27.6 5.5-36.9-5.3-10.1-11.8-8.8-29.6 3-39.7l154-132C241.8 84.6 248.8 82 256 82z"
+    fill="#03A9F4"
+  />
+
+  <!-- Asymmetric mdi:view-dashboard bento tiles -->
+  <rect x="148" y="206" width="50" height="108" rx="10" fill="#E1F5FE" />
+  <rect x="208" y="206" width="50" height="44" rx="10" fill="#E1F5FE" />
+  <rect x="208" y="260" width="50" height="54" rx="10" fill="#E1F5FE" />
+
+  <!-- Top curved swap arrow (A -> 文) -->
+  <path
+    d="M276 290c2-15 14-26 30-26"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="7.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M297 254l12 10-12 10"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bottom curved swap arrow (文 -> A) -->
+  <path
+    d="M380 374c-2 15-14 26-30 26"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="7.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M359 410l-12-10 12-10"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Right translation badge (文) -->
+  <rect x="314" y="256" width="114" height="110" rx="20" fill="#E1F5FE" />
+  <!-- Crisp vector glyph for 文 -->
+  <g fill="none" stroke="#0288D1" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M371 278v13" />
+    <path d="M342 293h58" />
+    <path d="M386 295c-5 24-21 43-43 52" />
+    <path d="M354 307c9 17 24 31 45 40" />
+  </g>
+
+  <!-- Left translation badge (A) with crisp cutout border -->
+  <rect
+    x="228"
+    y="302"
+    width="114"
+    height="112"
+    rx="20"
+    fill="#FFFFFF"
+    stroke="#03A9F4"
+    stroke-width="8"
+  />
+  <!-- Crisp vector glyph for A -->
+  <path
+    d="M285 327l-27 66h14l5.8-15h14.4l5.8 15h14l-27-66zm-3.2 40l3.2-9.5 3.2 9.5h-6.4z"
+    fill="#0288D1"
+  />
+</svg>

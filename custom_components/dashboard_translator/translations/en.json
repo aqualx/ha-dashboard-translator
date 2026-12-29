@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Dashboard Translator",
+        "description": "Mirror and translate storage-mode Lovelace dashboards automatically with a sidebar management UI.",
+        "data": {
+          "show_in_sidebar": "Show in sidebar",
+          "sidebar_title": "Sidebar title",
+          "auto_sync_default": "Enable auto-sync for new targets by default",
+          "debounce_seconds": "Auto-sync debounce (seconds)",
+          "delete_data_on_uninstall": "Delete stored dictionaries when removing integration"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Dashboard Translator is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Dashboard Translator Options",
+        "description": "[Open Dashboard Translator](/dashboard-translator)",
+        "data": {
+          "show_in_sidebar": "Show in sidebar",
+          "sidebar_title": "Sidebar title",
+          "auto_sync_default": "Enable auto-sync for new targets by default",
+          "debounce_seconds": "Auto-sync debounce (seconds)",
+          "delete_data_on_uninstall": "Delete stored dictionaries when removing integration"
+        }
+      }
+    }
+  }
+}
