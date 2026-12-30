@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   pull_request:
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   hassfest:
     runs-on: ubuntu-latest
