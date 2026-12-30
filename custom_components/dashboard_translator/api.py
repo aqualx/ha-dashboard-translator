@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from aiohttp import web
@@ -12,6 +13,10 @@ from homeassistant.core import HomeAssistant
 from .const import DOMAIN
 from .coordinator import DashboardTranslatorCoordinator
 from .translator import auto_translate_batch, parse_bulk_translations
+
+_LOGGER = logging.getLogger(__name__)
+MAX_DICTIONARY_ENTRIES = 5000
+MAX_AUTO_TRANSLATE_ITEMS = 500
 
 
 def _require_admin(request: web.Request) -> web.Response | None:
@@ -62,7 +67,11 @@ class SettingsView(HomeAssistantView):
         coord = _get_coordinator(request.app["hass"])
         body = await request.json()
         if "source_url_path" in body:
-            coord.store.state["source_url_path"] = body["source_url_path"] or None
+            try:
+                validated_source = coord.validate_source_url_path(body["source_url_path"])
+            except ValueError as err:
+                return self.json({"error": str(err)}, status_code=400)
+            coord.store.state["source_url_path"] = validated_source
         if "ai_task_entity_id" in body:
             coord.store.state["ai_task_entity_id"] = str(body["ai_task_entity_id"] or "").strip()
         await coord.store.async_save()
@@ -90,9 +99,26 @@ class TargetsCollectionView(HomeAssistantView):
         language = str(body.get("language") or "").strip()
         language_name = str(body.get("language_name") or language.upper()).strip()
         auto_sync = body.get("auto_sync")
+        sidebar_title = (
+            str(body["sidebar_title"]).strip() if body.get("sidebar_title") is not None else None
+        )
+        require_admin = (
+            bool(body["require_admin"]) if body.get("require_admin") is not None else None
+        )
         if not url_path or not language:
             return self.json({"error": "url_path and language are required"}, status_code=400)
-        await coord.store.async_upsert_target(url_path, language, language_name, auto_sync=auto_sync)
+        try:
+            url_path = coord.validate_target_url_path(url_path)
+        except ValueError as err:
+            return self.json({"error": str(err)}, status_code=400)
+        await coord.store.async_upsert_target(
+            url_path,
+            language,
+            language_name,
+            auto_sync=auto_sync,
+            sidebar_title=sidebar_title,
+            require_admin=require_admin,
+        )
         await coord.store.async_add_log(
             "info", f"Added target dashboard '{url_path}' ({language_name})", target=url_path
         )
@@ -165,6 +191,11 @@ class TargetTranslationsView(HomeAssistantView):
         replace = bool(body.get("replace", False))
 
         if isinstance(body.get("translations"), dict):
+            if len(body["translations"]) > MAX_DICTIONARY_ENTRIES:
+                return self.json(
+                    {"error": f"Too many translation entries (max {MAX_DICTIONARY_ENTRIES})"},
+                    status_code=400,
+                )
             dst = {} if replace else dict(target.get("translations") or {})
             for k, v in body["translations"].items():
                 val = str(v).strip()
@@ -175,6 +206,11 @@ class TargetTranslationsView(HomeAssistantView):
             target["translations"] = dst
 
         if isinstance(body.get("entity_names"), dict):
+            if len(body["entity_names"]) > MAX_DICTIONARY_ENTRIES:
+                return self.json(
+                    {"error": f"Too many entity name entries (max {MAX_DICTIONARY_ENTRIES})"},
+                    status_code=400,
+                )
             dst_e = {} if replace else dict(target.get("entity_names") or {})
             for k, v in body["entity_names"].items():
                 val = str(v).strip()
@@ -222,6 +258,11 @@ class TargetAutoTranslateView(HomeAssistantView):
         items = body.get("items") or {}
         if not isinstance(items, dict) or not items:
             return self.json({"error": "No items to translate"}, status_code=400)
+        if len(items) > MAX_AUTO_TRANSLATE_ITEMS:
+            return self.json(
+                {"error": f"Too many items for one AI Task request (max {MAX_AUTO_TRANSLATE_ITEMS})"},
+                status_code=400,
+            )
         try:
             translated = await auto_translate_batch(
                 hass=hass,
@@ -249,8 +290,11 @@ class TargetSyncView(HomeAssistantView):
             return self.json(result)
         except KeyError as err:
             return self.json({"error": str(err)}, status_code=404)
-        except Exception as err:  # noqa: BLE001
-            return self.json({"error": str(err)}, status_code=500)
+        except ValueError as err:
+            return self.json({"error": str(err)}, status_code=400)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Sync failed for target %s", url_path)
+            return self.json({"error": "Dashboard sync failed; check Home Assistant logs"}, status_code=500)
 
 
 class TargetExportImportView(HomeAssistantView):
@@ -284,10 +328,20 @@ class TargetExportImportView(HomeAssistantView):
             return self.json({"error": "Target not found"}, status_code=404)
         body: dict[str, Any] = await request.json()
         if isinstance(body.get("translations"), dict):
+            if len(body["translations"]) > MAX_DICTIONARY_ENTRIES:
+                return self.json(
+                    {"error": f"Too many translation entries (max {MAX_DICTIONARY_ENTRIES})"},
+                    status_code=400,
+                )
             target.setdefault("translations", {}).update(
                 {str(k): str(v).strip() for k, v in body["translations"].items() if str(v).strip()}
             )
         if isinstance(body.get("entity_names"), dict):
+            if len(body["entity_names"]) > MAX_DICTIONARY_ENTRIES:
+                return self.json(
+                    {"error": f"Too many entity name entries (max {MAX_DICTIONARY_ENTRIES})"},
+                    status_code=400,
+                )
             target.setdefault("entity_names", {}).update(
                 {str(k): str(v).strip() for k, v in body["entity_names"].items() if str(v).strip()}
             )

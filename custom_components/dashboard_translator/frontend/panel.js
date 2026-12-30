@@ -560,6 +560,10 @@ const TEMPLATE = `
           <span data-i18n="field_sidebar_title">Sidebar Title</span>
           <input id="newTargetTitle" type="text" placeholder="Overview (ES)" />
         </label>
+        <label class="checkbox-field">
+          <input id="newTargetRequireAdmin" type="checkbox" checked />
+          <span data-i18n="field_require_admin">Admin only (inherits source dashboard access policy)</span>
+        </label>
       </div>
 
       <label class="checkbox-field">
@@ -741,16 +745,26 @@ class DashboardTranslatorPanel extends HTMLElement {
     return this._state.dashboards.some((d) => d.url_path === urlPath);
   }
 
-  async _ensureDashboardInHA(urlPath, title) {
+  _sourceRequireAdmin() {
+    const sourceSlug = this._state.serverState?.source_url_path || "";
+    const sourceDash = this._state.dashboards.find((d) =>
+      sourceSlug ? d.url_path === sourceSlug : Boolean(d.is_default)
+    );
+    if (!sourceDash) return true;
+    return Boolean(sourceDash.require_admin);
+  }
+
+  async _ensureDashboardInHA(urlPath, title, requireAdmin) {
     if (this._dashboardExistsInHA(urlPath)) return false;
     const safeSlug = urlPath.includes("-") ? urlPath : `dashboard-${urlPath}`;
+    const adminOnly = typeof requireAdmin === "boolean" ? requireAdmin : this._sourceRequireAdmin();
     await this._hass.callWS({
       type: "lovelace/dashboards/create",
       url_path: safeSlug,
       title: title || urlPath,
       icon: "mdi:view-dashboard",
       show_in_sidebar: true,
-      require_admin: false,
+      require_admin: adminOnly,
       mode: "storage",
     });
     return true;
@@ -1107,7 +1121,7 @@ class DashboardTranslatorPanel extends HTMLElement {
   }
 
   async _saveDictionary() {
-    if (!this._state.activeTarget || !this._hasUnsaved()) return;
+    if (!this._state.activeTarget || !this._hasUnsaved()) return true;
     this.$("btnSave").disabled = true;
     try {
       await this._api(
@@ -1121,9 +1135,11 @@ class DashboardTranslatorPanel extends HTMLElement {
       this._toast(this._t("toast_saved"));
       await this._scanActiveTarget();
       await this._loadState();
+      return true;
     } catch (err) {
       this._toast(this._t("toast_save_failed", { error: err.message }), true);
       this._updateSaveBtn();
+      return false;
     }
   }
 
@@ -1133,7 +1149,8 @@ class DashboardTranslatorPanel extends HTMLElement {
     const target = (this._state.serverState?.targets || []).find((t) => t.url_path === slug);
 
     if (this._hasUnsaved()) {
-      await this._saveDictionary();
+      const saved = await this._saveDictionary();
+      if (!saved) return;
     }
     this.$("btnSync").disabled = true;
     this.$("btnSync").textContent = this._t("syncing");
@@ -1141,10 +1158,14 @@ class DashboardTranslatorPanel extends HTMLElement {
       let created = false;
       if (!this._dashboardExistsInHA(slug)) {
         this.$("btnSync").textContent = this._t("creating_dashboard");
-        const defaultTitle = target
-          ? `Overview (${(target.language || "").toUpperCase()})`
-          : slug;
-        created = await this._ensureDashboardInHA(slug, defaultTitle);
+        const defaultTitle =
+          target?.sidebar_title ||
+          (target ? `Overview (${(target.language || "").toUpperCase()})` : slug);
+        const requireAdmin =
+          typeof target?.require_admin === "boolean"
+            ? target.require_admin
+            : this._sourceRequireAdmin();
+        created = await this._ensureDashboardInHA(slug, defaultTitle, requireAdmin);
       }
 
       const res = await this._api("POST", `/targets/${encodeURIComponent(slug)}/sync`);
@@ -1534,6 +1555,7 @@ class DashboardTranslatorPanel extends HTMLElement {
     }
     this._setAddTargetMode("new");
     this._autofillNewTargetFields();
+    this.$("newTargetRequireAdmin").checked = this._sourceRequireAdmin();
     this.$("addTargetDialog").showModal();
   }
 
@@ -1625,6 +1647,8 @@ class DashboardTranslatorPanel extends HTMLElement {
       const autoSync = this.$("targetAutoSync").checked;
 
       let urlPath = "";
+      let title = null;
+      let requireAdmin = null;
       try {
         if (this._addTargetMode === "new") {
           urlPath = this.$("newTargetSlug").value.trim().toLowerCase();
@@ -1632,8 +1656,8 @@ class DashboardTranslatorPanel extends HTMLElement {
             this._toast(this._t("toast_slug_hyphen"), true);
             return;
           }
-          const title = this.$("newTargetTitle").value.trim() || `Overview (${langCode.toUpperCase()})`;
-          await this._ensureDashboardInHA(urlPath, title);
+          title = this.$("newTargetTitle").value.trim() || `Overview (${langCode.toUpperCase()})`;
+          requireAdmin = this.$("newTargetRequireAdmin").checked;
         } else {
           urlPath = this.$("targetDashboardSelect").value;
           if (!urlPath) {
@@ -1647,7 +1671,10 @@ class DashboardTranslatorPanel extends HTMLElement {
           language: langCode,
           language_name: langName,
           auto_sync: autoSync,
+          sidebar_title: title,
+          require_admin: requireAdmin,
         });
+
         this.$("addTargetDialog").close();
         this._state.activeTarget = urlPath;
         this._state.scan = null;

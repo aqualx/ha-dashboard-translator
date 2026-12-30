@@ -284,6 +284,115 @@ def test_extract_translatable_items_fallback_translation() -> None:
     assert res["stats"]["entities_missing"] == 1
 
 
+def test_schema_safety_skips_templates_conditions_actions_and_custom_internals() -> None:
+    cfg = {
+        "views": [
+            {
+                "title": "Home",
+                "path": "default_view",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {
+                                "type": "conditional",
+                                "conditions": [
+                                    {
+                                        "condition": "state",
+                                        "entity": "binary_sensor.alarm",
+                                        "state": "on",
+                                    }
+                                ],
+                                "card": {
+                                    "type": "tile",
+                                    "entity": "climate.bedroom",
+                                },
+                            },
+                            {
+                                "type": "custom:mushroom-template-card",
+                                "primary": "{{ states('sensor.temp') }}",
+                                "name": "{{ 'Kitchen' }}",
+                                "label": "{% if true %}Active{% endif %}",
+                                "variables": {
+                                    "entity": "sensor.internal_var",
+                                    "name": "internal_var_name",
+                                },
+                                "card_mod": {"style": "ha-card { color: red; }"},
+                                "options": {
+                                    "title": "opaque_custom_option_title",
+                                    "label": "opaque_custom_option_label",
+                                    "entity": "sensor.opaque_option_entity",
+                                },
+                                "tap_action": {
+                                    "action": "call-service",
+                                    "service": "script.turn_on",
+                                    "service_data": {"name": "do_not_translate"},
+                                },
+                            },
+                            {
+                                "type": "button",
+                                "name": "Lights",
+                                "tap_action": {
+                                    "action": "navigate",
+                                    "navigation_path": "/lovelace/lights",
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    extracted = translator.extract_translatable_items(cfg, translations={}, entity_names={})
+    extracted_strings = {s["source"] for s in extracted["strings"]}
+    extracted_entities = {e["entity_id"] for e in extracted["entities"]}
+
+    assert extracted_strings == {"Home", "Lights"}
+    assert extracted_entities == {"climate.bedroom"}
+
+    translated, report = translator.translate_dashboard(
+        cfg,
+        target_url_path="lovelace-fr",
+        translations={
+            "Home": "Accueil",
+            "Lights": "Lumières",
+            "do_not_translate": "CORRUPTED",
+            "internal_var_name": "CORRUPTED",
+            "opaque_custom_option_title": "CORRUPTED",
+            "opaque_custom_option_label": "CORRUPTED",
+            "{{ 'Kitchen' }}": "CORRUPTED",
+        },
+        entity_names={
+            "climate.bedroom": "Chambre",
+            "binary_sensor.alarm": "CORRUPTED",
+            "sensor.internal_var": "CORRUPTED",
+            "sensor.opaque_option_entity": "CORRUPTED",
+        },
+    )
+
+    cards = translated["views"][0]["sections"][0]["cards"]
+    # Conditional card: condition untouched, inner card translated
+    assert "name" not in cards[0]["conditions"][0]
+    assert cards[0]["card"]["name"] == "Chambre"
+
+    # Custom template card: templates, variables, opaque options, and service_data untouched
+    assert cards[1]["name"] == "{{ 'Kitchen' }}"
+    assert cards[1]["label"] == "{% if true %}Active{% endif %}"
+    assert cards[1]["variables"] == {"entity": "sensor.internal_var", "name": "internal_var_name"}
+    assert cards[1]["options"] == {
+        "title": "opaque_custom_option_title",
+        "label": "opaque_custom_option_label",
+        "entity": "sensor.opaque_option_entity",
+    }
+    assert cards[1]["tap_action"]["service_data"]["name"] == "do_not_translate"
+
+    # Navigation path inside tap_action is still rewritten
+    assert cards[2]["name"] == "Lumières"
+    assert cards[2]["tap_action"]["navigation_path"] == "/lovelace-fr/lights"
+    assert report["nav_rewrites"] == 1
+
+
 def test_parse_bulk_translations_json_and_fences() -> None:
     raw = 'Here you go:\n```json\n{"Home": "Accueil", "Lights": "Lumières"}\n```'
     res = translator.parse_bulk_translations(raw)

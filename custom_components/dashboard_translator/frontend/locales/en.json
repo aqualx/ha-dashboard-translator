@@ -89,6 +89,7 @@
   "no_unconfigured_dashboards": "No unconfigured storage dashboards in HA",
   "field_new_slug": "New Dashboard URL Path (must include a hyphen)",
   "field_sidebar_title": "Sidebar Title",
+  "field_require_admin": "Admin only (inherits source dashboard access policy)",
   "field_auto_sync": "Auto-sync whenever source dashboard is saved",
   "add_target_submit": "Add Target",
 

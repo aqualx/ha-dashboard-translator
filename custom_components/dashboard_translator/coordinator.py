@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +16,13 @@ from .storage import TranslatorStore
 from .translator import MANAGED_META_KEY, extract_translatable_items, translate_dashboard
 
 _LOGGER = logging.getLogger(__name__)
+VALID_TARGET_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)+$")
+
+
+def normalize_dashboard_slug(url_path: str | None) -> str:
+    """Normalize None/empty/'lovelace' to 'lovelace' for reliable collision checks."""
+    cleaned = (url_path or "").strip()
+    return cleaned or "lovelace"
 
 
 def _get_lovelace_dashboards(hass: HomeAssistant) -> dict[str | None, Any]:
@@ -87,13 +95,66 @@ class DashboardTranslatorCoordinator:
             if not targets:
                 return
             _LOGGER.info("Auto-syncing %d translated dashboard(s)", len(targets))
+            source_url_path = self.store.state.get("source_url_path")
+            try:
+                source_cfg = await self.async_load_dashboard_config(source_url_path)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.error("Auto-sync aborted: failed to load source dashboard: %s", err)
+                return
+            states_map = self.get_states_map()
             for t in targets:
                 try:
-                    await self.async_sync_target(t["url_path"], trigger="auto")
+                    await self.async_sync_target(
+                        t["url_path"],
+                        trigger="auto",
+                        source_cfg=source_cfg,
+                        states_map=states_map,
+                    )
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.error("Auto-sync failed for %s: %s", t["url_path"], err)
         except asyncio.CancelledError:
             pass
+
+    def validate_source_url_path(self, source_url_path: str | None) -> str | None:
+        """Validate a source dashboard selection against configured targets and HA dashboards."""
+        cleaned = (source_url_path or "").strip() or None
+        norm_source = normalize_dashboard_slug(cleaned)
+        target_slugs = {
+            normalize_dashboard_slug(t.get("url_path"))
+            for t in self.store.state.get("targets", [])
+        }
+        if norm_source in target_slugs:
+            raise ValueError(
+                f"Source dashboard '{norm_source}' cannot also be a configured target dashboard"
+            )
+        dashboards = _get_lovelace_dashboards(self.hass)
+        if dashboards:
+            key = cleaned
+            if key is None and "lovelace" in dashboards:
+                key = "lovelace"
+            if key not in dashboards:
+                raise ValueError(f"Source dashboard '{norm_source}' not found in Home Assistant")
+        return cleaned
+
+    def validate_target_url_path(self, url_path: str) -> str:
+        """Validate a target dashboard URL path format, uniqueness, and writability."""
+        cleaned = (url_path or "").strip().lower()
+        if not cleaned or not VALID_TARGET_SLUG_RE.match(cleaned):
+            raise ValueError(
+                "Target URL path must be lowercase alphanumeric and include a hyphen (e.g. lovelace-es)"
+            )
+        norm_source = normalize_dashboard_slug(self.store.state.get("source_url_path"))
+        if cleaned == norm_source:
+            raise ValueError(
+                f"Target dashboard '{cleaned}' cannot be the same as the source dashboard"
+            )
+        dashboards = _get_lovelace_dashboards(self.hass)
+        dash = dashboards.get(cleaned)
+        if dash is not None and not hasattr(dash, "async_save"):
+            raise ValueError(
+                f"Target dashboard '{cleaned}' is read-only (YAML mode) and cannot be synced"
+            )
+        return cleaned
 
     async def async_list_dashboards(self) -> list[dict[str, Any]]:
         """List all registered Lovelace dashboards with managed-by-translator detection."""
@@ -123,6 +184,7 @@ class DashboardTranslatorCoordinator:
                     "title": title,
                     "mode": mode,
                     "icon": cfg.get("icon", "mdi:view-dashboard"),
+                    "require_admin": bool(cfg.get("require_admin", False)),
                     "is_default": is_default,
                     "writable": hasattr(dash, "async_save"),
                     "managed_by_translator": managed,
@@ -209,6 +271,8 @@ class DashboardTranslatorCoordinator:
         url_path: str,
         dry_run: bool = False,
         trigger: str = "manual",
+        source_cfg: dict[str, Any] | None = None,
+        states_map: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         target = self.store.get_target(url_path)
         if target is None:
@@ -216,15 +280,24 @@ class DashboardTranslatorCoordinator:
 
         async with self._sync_lock:
             source_url_path = self.store.state.get("source_url_path")
+            if normalize_dashboard_slug(source_url_path) == normalize_dashboard_slug(url_path):
+                raise ValueError(
+                    f"Target dashboard '{url_path}' cannot be the same as the source dashboard"
+                )
             try:
-                source_cfg = await self.async_load_dashboard_config(source_url_path)
+                loaded_source = (
+                    source_cfg
+                    if source_cfg is not None
+                    else await self.async_load_dashboard_config(source_url_path)
+                )
+                loaded_states = states_map if states_map is not None else self.get_states_map()
                 translated_cfg, report = translate_dashboard(
-                    source_cfg,
+                    loaded_source,
                     target_url_path=url_path,
                     translations=target.get("translations") or {},
                     entity_names=target.get("entity_names") or {},
                     source_url_path=source_url_path,
-                    states_map=self.get_states_map(),
+                    states_map=loaded_states,
                 )
                 if not dry_run:
                     await self.async_save_dashboard_config(url_path, translated_cfg)

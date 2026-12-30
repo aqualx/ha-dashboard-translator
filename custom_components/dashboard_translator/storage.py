@@ -72,6 +72,8 @@ class TranslatorStore:
         language: str,
         language_name: str,
         auto_sync: bool | None = None,
+        sidebar_title: str | None = None,
+        require_admin: bool | None = None,
     ) -> dict[str, Any]:
         existing = self.get_target(url_path)
         if existing is not None:
@@ -79,14 +81,20 @@ class TranslatorStore:
             existing["language_name"] = language_name
             if auto_sync is not None:
                 existing["auto_sync"] = bool(auto_sync)
+            if sidebar_title is not None:
+                existing["sidebar_title"] = sidebar_title
+            if require_admin is not None:
+                existing["require_admin"] = bool(require_admin)
             await self.async_save()
             return existing
 
-        target = {
+        target: dict[str, Any] = {
             "url_path": url_path,
             "language": language,
             "language_name": language_name,
             "auto_sync": self._auto_sync_default if auto_sync is None else bool(auto_sync),
+            "sidebar_title": sidebar_title or "",
+            "require_admin": require_admin,
             "translations": {},
             "entity_names": {},
             "last_sync": None,

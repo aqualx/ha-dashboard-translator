@@ -52,10 +52,10 @@ Open **Dashboard Translator** from the sidebar (or `/dashboard-translator`). In 
 ### 2. Add One or More Target Dashboards
 Click **+ Add Target** in **2. Target Dashboards**:
 1. Pick a **Language** from Home Assistant's full language list.
-2. Choose **Create New in HA** (auto-fills a valid hyphenated URL path like `lovelace-es` and sidebar title like `Overview (ES)`) or **Use Existing** to attach an existing storage-mode dashboard.
+2. Choose **Create New in HA** (auto-fills a valid hyphenated URL path like `lovelace-es`, sidebar title like `Overview (ES)`, and inherits the source dashboard's **Admin only** access policy) or **Use Existing** to attach an existing storage-mode dashboard.
 3. Leave **Auto-sync** checked if you want the target dashboard to update automatically every time you save the source dashboard.
 
-If a target dashboard doesn't exist in Home Assistant yet, it is created automatically the first time you click **🚀 Sync Dashboard**.
+When using **Create New in HA**, the target configuration (URL path, sidebar title, and admin access policy) is saved atomically, and the storage-mode dashboard is created automatically in Home Assistant the first time you click **🚀 Sync Dashboard**.
 
 ### 3. Translate Strings & Entity Names
 Select a target card to open its translation workspace:
@@ -70,7 +70,7 @@ Type translations directly in the table. The **Saved ✓** button switches to **
 
 #### Option B: Bulk Copy & Paste (LLM / Google Translate / DeepL)
 Click **📋 Copy / Paste Bulk**:
-1. Choose **Missing only** or **All items** and pick a copy format:
+1. Choose **All (Strings + Entity Names)**, **UI Strings only**, or **Entity Names only**, select **Missing only** or **All items**, and pick a copy format:
    - **LLM Prompt + JSON** — ready to paste into ChatGPT, Gemini, Claude, etc.
    - **JSON only** — raw key/value JSON.
    - **Plain lines (Google/DeepL)** — one value per line for web translators.
@@ -79,7 +79,7 @@ Click **📋 Copy / Paste Bulk**:
 4. Click **Apply to Dictionary** to save immediately.
 
 #### Option C: Home Assistant AI Task Auto-Translate
-Click **✨ Auto-Translate Missing** to translate all missing items in the active tab using Home Assistant's native `ai_task.generate_data` service (works with any AI integration configured in HA — OpenAI, Google AI, Anthropic, Ollama, etc.):
+Click **✨ Auto-Translate Missing** to translate all missing UI strings and entity names using Home Assistant's native `ai_task.generate_data` service (works with any AI integration configured in HA — OpenAI, Google AI, Anthropic, Ollama, etc.):
 - By default, it uses Home Assistant's default AI Task entity.
 - To choose a specific `ai_task.*` entity, open **⚙ Settings** in the top-right corner.
 - Returned translations populate the table for review before you click **💾 Save Changes**.

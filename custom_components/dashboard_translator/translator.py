@@ -10,6 +10,15 @@ from typing import Any
 TRANSLATABLE_KEYS = ("title", "heading", "name", "label")
 MANAGED_META_KEY = "x_dashboard_translator"
 
+ACTION_KEYS = (
+    "tap_action",
+    "hold_action",
+    "double_tap_action",
+    "icon_tap_action",
+    "icon_hold_action",
+    "icon_double_tap_action",
+)
+
 
 def _is_translatable_text(val: Any) -> bool:
     if not isinstance(val, str):
@@ -19,52 +28,160 @@ def _is_translatable_text(val: Any) -> bool:
         return False
     if s.startswith(("mdi:", "http://", "https://", "/")):
         return False
+    if "{{" in s or "{%" in s or "{#" in s:
+        return False
     if re.fullmatch(r"[\d\s.,:%°+-]+", s):
         return False
     return True
 
 
-def _walk_extract(
-    node: Any,
+def _extract_keys(
+    node: dict[str, Any],
+    keys: tuple[str, ...],
+    context: str,
+    strings_map: dict[str, set[str]],
+) -> None:
+    for key in keys:
+        val = node.get(key)
+        if _is_translatable_text(val):
+            strings_map.setdefault(val, set()).add(context or "Dashboard")
+
+
+def _extract_unnamed_entity(
+    node: dict[str, Any],
+    context: str,
+    entities_map: dict[str, set[str]],
+) -> None:
+    ent = node.get("entity")
+    if isinstance(ent, str) and "." in ent and not node.get("name"):
+        entities_map.setdefault(ent, set()).add(context or "Dashboard")
+
+
+def _extract_badge(
+    badge: Any,
     context: str,
     strings_map: dict[str, set[str]],
     entities_map: dict[str, set[str]],
-    parent_key: str | None = None,
 ) -> None:
-    if isinstance(node, list):
-        for item in node:
-            if isinstance(item, str) and parent_key == "entities" and "." in item:
-                entities_map.setdefault(item, set()).add(context)
-            else:
-                _walk_extract(item, context, strings_map, entities_map, parent_key=parent_key)
+    if isinstance(badge, str):
+        if "." in badge:
+            entities_map.setdefault(badge, set()).add(context or "Dashboard")
         return
+    if not isinstance(badge, dict):
+        return
+    _extract_keys(badge, ("name", "title", "label"), context, strings_map)
+    _extract_unnamed_entity(badge, context, entities_map)
 
-    if not isinstance(node, dict):
+
+def _extract_entity_row(
+    row: Any,
+    context: str,
+    strings_map: dict[str, set[str]],
+    entities_map: dict[str, set[str]],
+) -> None:
+    if isinstance(row, str):
+        if "." in row:
+            entities_map.setdefault(row, set()).add(context or "Dashboard")
+        return
+    if not isinstance(row, dict):
+        return
+    _extract_keys(row, ("name", "label", "title"), context, strings_map)
+    _extract_unnamed_entity(row, context, entities_map)
+    if isinstance(row.get("card"), dict):
+        _extract_card(row["card"], context, strings_map, entities_map)
+    if isinstance(row.get("entities"), list):
+        for sub in row["entities"]:
+            _extract_entity_row(sub, context, strings_map, entities_map)
+
+
+def _extract_element(
+    elem: Any,
+    context: str,
+    strings_map: dict[str, set[str]],
+    entities_map: dict[str, set[str]],
+) -> None:
+    if not isinstance(elem, dict):
+        return
+    _extract_keys(elem, ("title", "name", "label"), context, strings_map)
+    _extract_unnamed_entity(elem, context, entities_map)
+    if isinstance(elem.get("elements"), list):
+        for sub in elem["elements"]:
+            _extract_element(sub, context, strings_map, entities_map)
+
+
+def _extract_card(
+    card: Any,
+    context: str,
+    strings_map: dict[str, set[str]],
+    entities_map: dict[str, set[str]],
+) -> None:
+    if not isinstance(card, dict):
         return
 
     next_ctx = context
-    if "path" in node and "title" in node and isinstance(node.get("title"), str):
-        next_ctx = node["title"]
-    elif node.get("type") == "heading" and isinstance(node.get("heading"), str):
-        next_ctx = f"{context} > {node['heading']}" if context else node["heading"]
-    elif isinstance(node.get("title"), str) and node.get("type"):
-        next_ctx = f"{context} > {node['title']}" if context else node["title"]
+    if card.get("type") == "heading" and isinstance(card.get("heading"), str):
+        next_ctx = f"{context} > {card['heading']}" if context else card["heading"]
+    elif isinstance(card.get("title"), str) and card.get("type"):
+        next_ctx = f"{context} > {card['title']}" if context else card["title"]
 
-    for key in TRANSLATABLE_KEYS:
-        val = node.get(key)
-        if _is_translatable_text(val):
-            strings_map.setdefault(val, set()).add(next_ctx or "Dashboard")
+    _extract_keys(card, TRANSLATABLE_KEYS, next_ctx, strings_map)
+    _extract_unnamed_entity(card, next_ctx, entities_map)
 
-    ent = node.get("entity")
-    if isinstance(ent, str) and "." in ent and not node.get("name"):
-        if "condition" not in node:
-            entities_map.setdefault(ent, set()).add(next_ctx or "Dashboard")
+    if isinstance(card.get("cards"), list):
+        for sub in card["cards"]:
+            _extract_card(sub, next_ctx, strings_map, entities_map)
 
-    for k, v in node.items():
-        if k == "visibility":
-            continue
-        if isinstance(v, (dict, list)):
-            _walk_extract(v, next_ctx, strings_map, entities_map, parent_key=k)
+    if isinstance(card.get("card"), dict):
+        _extract_card(card["card"], next_ctx, strings_map, entities_map)
+
+    if isinstance(card.get("entities"), list):
+        for row in card["entities"]:
+            _extract_entity_row(row, next_ctx, strings_map, entities_map)
+
+    if isinstance(card.get("tabs"), list):
+        for tab in card["tabs"]:
+            if not isinstance(tab, dict):
+                continue
+            attrs = tab.get("attributes")
+            if isinstance(attrs, dict):
+                _extract_keys(attrs, ("label", "title", "name"), next_ctx, strings_map)
+            if isinstance(tab.get("card"), dict):
+                _extract_card(tab["card"], next_ctx, strings_map, entities_map)
+
+    if isinstance(card.get("elements"), list):
+        for elem in card["elements"]:
+            _extract_element(elem, next_ctx, strings_map, entities_map)
+
+
+def _extract_view(
+    view: Any,
+    strings_map: dict[str, set[str]],
+    entities_map: dict[str, set[str]],
+) -> None:
+    if not isinstance(view, dict):
+        return
+    ctx = view["title"] if isinstance(view.get("title"), str) and view["title"].strip() else "Dashboard"
+    _extract_keys(view, ("title",), ctx, strings_map)
+
+    if isinstance(view.get("badges"), list):
+        for badge in view["badges"]:
+            _extract_badge(badge, ctx, strings_map, entities_map)
+
+    if isinstance(view.get("sections"), list):
+        for section in view["sections"]:
+            if not isinstance(section, dict):
+                continue
+            sec_ctx = ctx
+            if isinstance(section.get("title"), str) and section["title"].strip():
+                sec_ctx = f"{ctx} > {section['title']}"
+                _extract_keys(section, ("title",), sec_ctx, strings_map)
+            if isinstance(section.get("cards"), list):
+                for card in section["cards"]:
+                    _extract_card(card, sec_ctx, strings_map, entities_map)
+
+    if isinstance(view.get("cards"), list):
+        for card in view["cards"]:
+            _extract_card(card, ctx, strings_map, entities_map)
 
 
 def extract_translatable_items(
@@ -79,7 +196,7 @@ def extract_translatable_items(
     states_map = states_map or {}
 
     for view in config.get("views") or []:
-        _walk_extract(view, "", strings_map, entities_map)
+        _extract_view(view, strings_map, entities_map)
 
     strings_list = [
         {
@@ -159,38 +276,20 @@ def translate_dashboard(
             return translations.get(friendly, "").strip()
         return ""
 
-    def walk(node: Any, parent_key: str | None = None) -> Any:
-        nonlocal translated_hits, entity_hits, nav_rewrites
+    def rewrite_actions(node: dict[str, Any]) -> None:
+        nonlocal nav_rewrites
+        for action_key in ACTION_KEYS:
+            action_node = node.get(action_key)
+            if isinstance(action_node, dict) and isinstance(action_node.get("navigation_path"), str):
+                old_nav = action_node["navigation_path"]
+                new_nav = _rewrite_nav_path(old_nav, source_slug, target_url_path)
+                if new_nav != old_nav:
+                    action_node["navigation_path"] = new_nav
+                    nav_rewrites += 1
 
-        if isinstance(node, list):
-            new_list = []
-            for item in node:
-                if isinstance(item, str) and parent_key == "entities" and "." in item:
-                    ename = resolve_entity_name(item)
-                    if ename:
-                        entity_hits += 1
-                        new_list.append({"entity": item, "name": ename})
-                    else:
-                        untranslated_entities.add(item)
-                        new_list.append(item)
-                else:
-                    new_list.append(walk(item, parent_key=parent_key))
-            return new_list
-
-        if not isinstance(node, dict):
-            return node
-
-        if "condition" in node and "entity" in node and "type" not in node:
-            return node
-
-        if isinstance(node.get("navigation_path"), str):
-            old_nav = node["navigation_path"]
-            new_nav = _rewrite_nav_path(old_nav, source_slug, target_url_path)
-            if new_nav != old_nav:
-                node["navigation_path"] = new_nav
-                nav_rewrites += 1
-
-        for key in TRANSLATABLE_KEYS:
+    def translate_keys(node: dict[str, Any], keys: tuple[str, ...]) -> None:
+        nonlocal translated_hits
+        for key in keys:
             val = node.get(key)
             if _is_translatable_text(val):
                 tr = translations.get(val, "").strip()
@@ -200,6 +299,8 @@ def translate_dashboard(
                 else:
                     untranslated.add(val)
 
+    def inject_entity_name(node: dict[str, Any]) -> None:
+        nonlocal entity_hits
         ent = node.get("entity")
         if isinstance(ent, str) and "." in ent and not node.get("name"):
             ename = resolve_entity_name(ent)
@@ -209,15 +310,99 @@ def translate_dashboard(
             else:
                 untranslated_entities.add(ent)
 
-        for k, v in list(node.items()):
-            if k == "visibility":
-                continue
-            if isinstance(v, (dict, list)):
-                node[k] = walk(v, parent_key=k)
+    def translate_badge(badge: Any) -> Any:
+        nonlocal entity_hits
+        if isinstance(badge, str) and "." in badge:
+            ename = resolve_entity_name(badge)
+            if ename:
+                entity_hits += 1
+                return {"entity": badge, "name": ename}
+            untranslated_entities.add(badge)
+            return badge
+        if isinstance(badge, dict):
+            translate_keys(badge, ("name", "title", "label"))
+            inject_entity_name(badge)
+            rewrite_actions(badge)
+        return badge
 
-        return node
+    def translate_entity_row(row: Any) -> Any:
+        nonlocal entity_hits
+        if isinstance(row, str) and "." in row:
+            ename = resolve_entity_name(row)
+            if ename:
+                entity_hits += 1
+                return {"entity": row, "name": ename}
+            untranslated_entities.add(row)
+            return row
+        if isinstance(row, dict):
+            translate_keys(row, ("name", "label", "title"))
+            inject_entity_name(row)
+            rewrite_actions(row)
+            if isinstance(row.get("card"), dict):
+                translate_card(row["card"])
+            if isinstance(row.get("entities"), list):
+                row["entities"] = [translate_entity_row(sub) for sub in row["entities"]]
+        return row
 
-    out = walk(out)
+    def translate_element(elem: Any) -> None:
+        if not isinstance(elem, dict):
+            return
+        translate_keys(elem, ("title", "name", "label"))
+        inject_entity_name(elem)
+        rewrite_actions(elem)
+        if isinstance(elem.get("elements"), list):
+            for sub in elem["elements"]:
+                translate_element(sub)
+
+    def translate_card(card: Any) -> None:
+        if not isinstance(card, dict):
+            return
+        translate_keys(card, TRANSLATABLE_KEYS)
+        inject_entity_name(card)
+        rewrite_actions(card)
+
+        if isinstance(card.get("cards"), list):
+            for sub in card["cards"]:
+                translate_card(sub)
+
+        if isinstance(card.get("card"), dict):
+            translate_card(card["card"])
+
+        if isinstance(card.get("entities"), list):
+            card["entities"] = [translate_entity_row(row) for row in card["entities"]]
+
+        if isinstance(card.get("tabs"), list):
+            for tab in card["tabs"]:
+                if not isinstance(tab, dict):
+                    continue
+                attrs = tab.get("attributes")
+                if isinstance(attrs, dict):
+                    translate_keys(attrs, ("label", "title", "name"))
+                if isinstance(tab.get("card"), dict):
+                    translate_card(tab["card"])
+
+        if isinstance(card.get("elements"), list):
+            for elem in card["elements"]:
+                translate_element(elem)
+
+    for view in out.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        translate_keys(view, ("title",))
+        if isinstance(view.get("badges"), list):
+            view["badges"] = [translate_badge(b) for b in view["badges"]]
+        if isinstance(view.get("sections"), list):
+            for section in view["sections"]:
+                if not isinstance(section, dict):
+                    continue
+                translate_keys(section, ("title",))
+                if isinstance(section.get("cards"), list):
+                    for card in section["cards"]:
+                        translate_card(card)
+        if isinstance(view.get("cards"), list):
+            for card in view["cards"]:
+                translate_card(card)
+
     out[MANAGED_META_KEY] = {
         "managed": True,
         "source": source_slug,
