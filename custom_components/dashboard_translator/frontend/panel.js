@@ -491,6 +491,11 @@ const TEMPLATE = `
         <div class="pane-toolbar">
           <strong data-i18n="bulk_copy_heading">1. Copy values to Translator / LLM</strong>
           <div class="pane-controls">
+            <select id="bulkTarget" aria-label="Target dictionary">
+              <option value="both" data-i18n="bulk_target_both">All (Strings + Entity Names)</option>
+              <option value="strings" data-i18n="bulk_target_strings">UI Strings only</option>
+              <option value="entities" data-i18n="bulk_target_entities">Entity Names only</option>
+            </select>
             <select id="bulkScope" aria-label="Items to copy">
               <option value="missing" data-i18n="bulk_scope_missing">Missing only</option>
               <option value="all" data-i18n="bulk_scope_all">All items</option>
@@ -997,7 +1002,14 @@ class DashboardTranslatorPanel extends HTMLElement {
       .map((item) => {
         const key = isStrings ? item.source : item.entity_id;
         const currentVal = key in dirty ? dirty[key] : item.translation || "";
-        return { ...item, _key: key, _val: currentVal, _translated: Boolean(currentVal.trim()) };
+        const fallbackVal = isStrings ? "" : item.fallback_translation || "";
+        return {
+          ...item,
+          _key: key,
+          _val: currentVal,
+          _fallback: fallbackVal,
+          _translated: Boolean(currentVal.trim() || fallbackVal.trim()),
+        };
       })
       .filter((item) => {
         if (this._state.filter === "missing" && item._translated) return false;
@@ -1006,6 +1018,7 @@ class DashboardTranslatorPanel extends HTMLElement {
         return (
           item._key.toLowerCase().includes(q) ||
           item._val.toLowerCase().includes(q) ||
+          item._fallback.toLowerCase().includes(q) ||
           (item.friendly_name || "").toLowerCase().includes(q)
         );
       });
@@ -1034,7 +1047,7 @@ class DashboardTranslatorPanel extends HTMLElement {
       return;
     }
 
-    const placeholder = escapeHtml(this._t("enter_translation"));
+    const defaultPlaceholder = this._t("enter_translation");
     tbody.innerHTML = rows
       .map((item) => {
         const srcCell = isStrings
@@ -1043,11 +1056,15 @@ class DashboardTranslatorPanel extends HTMLElement {
         const ctxHtml = (item.contexts || [])
           .map((c) => `<span class="ctx-tag">${escapeHtml(c)}</span>`)
           .join("");
+        const rowPlaceholder =
+          !isStrings && item._fallback
+            ? this._t("inherited_translation", { value: item._fallback })
+            : defaultPlaceholder;
         return `
           <tr class="${item._translated ? "" : "missing"}">
             <td>${srcCell}</td>
             <td>
-              <input type="text" class="dict-input" data-key="${escapeHtml(item._key)}" value="${escapeHtml(item._val)}" placeholder="${placeholder}" />
+              <input type="text" class="dict-input" data-key="${escapeHtml(item._key)}" data-fallback="${escapeHtml(item._fallback)}" value="${escapeHtml(item._val)}" placeholder="${escapeHtml(rowPlaceholder)}" />
             </td>
             <td><div class="context-tags">${ctxHtml}</div></td>
           </tr>
@@ -1063,7 +1080,8 @@ class DashboardTranslatorPanel extends HTMLElement {
         } else {
           this._state.dirtyEntities[key] = inp.value;
         }
-        inp.closest("tr").classList.toggle("missing", !inp.value.trim());
+        const hasFallback = Boolean((inp.dataset.fallback || "").trim());
+        inp.closest("tr").classList.toggle("missing", !inp.value.trim() && !hasFallback);
         this._updateSaveBtn();
       });
     });
@@ -1131,12 +1149,13 @@ class DashboardTranslatorPanel extends HTMLElement {
 
       const res = await this._api("POST", `/targets/${encodeURIComponent(slug)}/sync`);
       const r = res.report;
+      const missingCount = r.total_missing_count ?? r.untranslated_count;
       this._toast(
         this._t(created ? "toast_created_synced" : "toast_synced", {
           slug,
           strings: r.translated_hits,
           entities: r.entity_hits,
-          missing: r.untranslated_count,
+          missing: missingCount,
         })
       );
       await this._loadState();
@@ -1150,7 +1169,7 @@ class DashboardTranslatorPanel extends HTMLElement {
 
   _buildBulkExport() {
     if (!this._state.scan) return;
-    const isStrings = this._state.activeTab !== "entities";
+    const bulkTarget = this.$("bulkTarget").value;
     const scope = this.$("bulkScope").value;
     const fmt = this.$("bulkFormat").value;
     const target = (this._state.serverState?.targets || []).find(
@@ -1158,23 +1177,41 @@ class DashboardTranslatorPanel extends HTMLElement {
     );
     const langName = target?.language_name || "target language";
 
-    const sourceList = isStrings ? this._state.scan.strings : this._state.scan.entities;
-    const dirty = isStrings ? this._state.dirtyStrings : this._state.dirtyEntities;
+    const includeStrings = bulkTarget === "both" || bulkTarget === "strings";
+    const includeEntities = bulkTarget === "both" || bulkTarget === "entities";
 
-    const filtered = sourceList.filter((item) => {
-      const key = isStrings ? item.source : item.entity_id;
-      const val = key in dirty ? dirty[key] : item.translation || "";
-      return scope === "all" ? true : !val.trim();
-    });
+    const filteredStrings = includeStrings
+      ? (this._state.scan.strings || []).filter((item) => {
+          const val =
+            item.source in this._state.dirtyStrings
+              ? this._state.dirtyStrings[item.source]
+              : item.translation || "";
+          return scope === "all" ? true : !val.trim();
+        })
+      : [];
 
-    this._state.bulkExpectedKeys = filtered.map((item) =>
-      isStrings ? item.source : item.entity_id
-    );
+    const filteredEntities = includeEntities
+      ? (this._state.scan.entities || []).filter((item) => {
+          const val =
+            item.entity_id in this._state.dirtyEntities
+              ? this._state.dirtyEntities[item.entity_id]
+              : item.translation || "";
+          const hasFallback = Boolean((item.fallback_translation || "").trim());
+          return scope === "all" ? true : !val.trim() && !hasFallback;
+        })
+      : [];
+
+    this._state.bulkExpectedKeys = [
+      ...filteredStrings.map((item) => item.source),
+      ...filteredEntities.map((item) => item.entity_id),
+    ];
 
     const obj = {};
-    for (const item of filtered) {
-      const key = isStrings ? item.source : item.entity_id;
-      obj[key] = isStrings ? item.source : item.friendly_name || item.entity_id;
+    for (const item of filteredStrings) {
+      obj[item.source] = item.source;
+    }
+    for (const item of filteredEntities) {
+      obj[item.entity_id] = item.friendly_name || item.entity_id;
     }
 
     let output = "";
@@ -1192,10 +1229,17 @@ class DashboardTranslatorPanel extends HTMLElement {
     }
 
     this.$("bulkExportText").value = output;
-    this.$("bulkExportHint").textContent = this._t(
-      isStrings ? "bulk_ready_strings" : "bulk_ready_entities",
-      { count: filtered.length }
-    );
+    if (bulkTarget === "both") {
+      this.$("bulkExportHint").textContent = this._t("bulk_ready_both", {
+        strings: filteredStrings.length,
+        entities: filteredEntities.length,
+      });
+    } else {
+      this.$("bulkExportHint").textContent = this._t(
+        bulkTarget === "strings" ? "bulk_ready_strings" : "bulk_ready_entities",
+        { count: bulkTarget === "strings" ? filteredStrings.length : filteredEntities.length }
+      );
+    }
   }
 
   _openBulkDialog() {
@@ -1203,6 +1247,7 @@ class DashboardTranslatorPanel extends HTMLElement {
       this._toast(this._t("toast_scan_first"), true);
       return;
     }
+    this.$("bulkTarget").value = "both";
     this.$("bulkImportText").value = "";
     this.$("bulkPreviewBox").hidden = true;
     this.$("btnBulkApply").disabled = true;
@@ -1268,10 +1313,28 @@ class DashboardTranslatorPanel extends HTMLElement {
 
   async _applyBulkPaste() {
     if (!this._state.bulkParsedPairs || !this._state.activeTarget) return;
-    const isStrings = this._state.activeTab !== "entities";
-    const payload = isStrings
-      ? { translations: this._state.bulkParsedPairs }
-      : { entity_names: this._state.bulkParsedPairs };
+    const bulkTarget = this.$("bulkTarget").value;
+    let payload = {};
+    if (bulkTarget === "strings") {
+      payload = { translations: this._state.bulkParsedPairs };
+    } else if (bulkTarget === "entities") {
+      payload = { entity_names: this._state.bulkParsedPairs };
+    } else {
+      const knownEntities = new Set(
+        (this._state.scan?.entities || []).map((e) => e.entity_id)
+      );
+      const translations = {};
+      const entityNames = {};
+      for (const [k, v] of Object.entries(this._state.bulkParsedPairs)) {
+        if (knownEntities.has(k)) {
+          entityNames[k] = v;
+        } else {
+          translations[k] = v;
+        }
+      }
+      if (Object.keys(translations).length > 0) payload.translations = translations;
+      if (Object.keys(entityNames).length > 0) payload.entity_names = entityNames;
+    }
     try {
       await this._api(
         "POST",
@@ -1291,24 +1354,42 @@ class DashboardTranslatorPanel extends HTMLElement {
 
   async _runAutoTranslate() {
     if (!this._state.scan || !this._state.activeTarget) return;
-    const isStrings = this._state.activeTab !== "entities";
-    const list = isStrings ? this._state.scan.strings : this._state.scan.entities;
-    const dirty = isStrings ? this._state.dirtyStrings : this._state.dirtyEntities;
 
-    const missing = {};
-    for (const item of list) {
-      const key = isStrings ? item.source : item.entity_id;
-      const val = key in dirty ? dirty[key] : item.translation || "";
+    const missingStrings = {};
+    for (const item of this._state.scan.strings || []) {
+      const val =
+        item.source in this._state.dirtyStrings
+          ? this._state.dirtyStrings[item.source]
+          : item.translation || "";
       if (!val.trim()) {
-        missing[key] = isStrings ? item.source : item.friendly_name || item.entity_id;
+        missingStrings[item.source] = item.source;
       }
     }
-    const count = Object.keys(missing).length;
+
+    const missingEntities = {};
+    for (const item of this._state.scan.entities || []) {
+      const val =
+        item.entity_id in this._state.dirtyEntities
+          ? this._state.dirtyEntities[item.entity_id]
+          : item.translation || "";
+      const hasFallback = Boolean((item.fallback_translation || "").trim());
+      if (!val.trim() && !hasFallback) {
+        missingEntities[item.entity_id] = item.friendly_name || item.entity_id;
+      }
+    }
+
+    const strCount = Object.keys(missingStrings).length;
+    const entCount = Object.keys(missingEntities).length;
+    const count = strCount + entCount;
     if (count === 0) {
-      this._toast(this._t("toast_no_missing"));
+      this._toast(this._t("toast_no_missing_any"));
       return;
     }
-    if (!confirm(this._t("confirm_auto_translate", { count }))) return;
+    const confirmMsg =
+      strCount > 0 && entCount > 0
+        ? this._t("confirm_auto_translate_both", { strings: strCount, entities: entCount })
+        : this._t("confirm_auto_translate", { count });
+    if (!confirm(confirmMsg)) return;
 
     this.$("btnAutoTranslate").disabled = true;
     this.$("btnAutoTranslate").textContent = this._t("translating_count", { count });
@@ -1316,10 +1397,16 @@ class DashboardTranslatorPanel extends HTMLElement {
       const res = await this._api(
         "POST",
         `/targets/${encodeURIComponent(this._state.activeTarget)}/auto-translate`,
-        { items: missing }
+        { items: { ...missingStrings, ...missingEntities } }
       );
       const translated = res.translations || {};
-      Object.assign(isStrings ? this._state.dirtyStrings : this._state.dirtyEntities, translated);
+      for (const [k, v] of Object.entries(translated)) {
+        if (k in missingEntities) {
+          this._state.dirtyEntities[k] = v;
+        } else if (k in missingStrings) {
+          this._state.dirtyStrings[k] = v;
+        }
+      }
       this._renderTable();
       this._updateSaveBtn();
       this._toast(
@@ -1484,6 +1571,7 @@ class DashboardTranslatorPanel extends HTMLElement {
         this._toast(this._t("toast_copied"));
       }
     });
+    this.$("bulkTarget").addEventListener("change", () => this._buildBulkExport());
     this.$("bulkScope").addEventListener("change", () => this._buildBulkExport());
     this.$("bulkFormat").addEventListener("change", () => this._buildBulkExport());
     this.$("bulkImportText").addEventListener("input", () => this._scheduleBulkParse());

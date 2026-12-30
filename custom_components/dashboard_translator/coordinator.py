@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .storage import TranslatorStore
 from .translator import MANAGED_META_KEY, extract_translatable_items, translate_dashboard
@@ -158,9 +159,35 @@ class DashboardTranslatorCoordinator:
         for st in self.hass.states.async_all():
             result[st.entity_id] = {
                 "entity_id": st.entity_id,
-                "friendly_name": st.attributes.get("friendly_name", ""),
+                "friendly_name": (st.attributes.get("friendly_name") or "").strip(),
                 "state": st.state,
             }
+
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+        for entry in ent_reg.entities.values():
+            existing = result.get(entry.entity_id)
+            if existing and existing.get("friendly_name"):
+                continue
+
+            ent_name = (entry.name or entry.original_name or "").strip()
+            dev = dev_reg.async_get(entry.device_id) if entry.device_id else None
+            dev_name = ((dev.name_by_user or dev.name or "").strip()) if dev else ""
+
+            if entry.has_entity_name and dev_name:
+                reg_name = f"{dev_name} {ent_name}".strip() if ent_name else dev_name
+            else:
+                reg_name = ent_name or dev_name
+
+            if reg_name:
+                if existing:
+                    existing["friendly_name"] = reg_name
+                else:
+                    result[entry.entity_id] = {
+                        "entity_id": entry.entity_id,
+                        "friendly_name": reg_name,
+                        "state": "unknown",
+                    }
         return result
 
     async def async_scan_target(self, url_path: str) -> dict[str, Any]:
@@ -197,13 +224,14 @@ class DashboardTranslatorCoordinator:
                     translations=target.get("translations") or {},
                     entity_names=target.get("entity_names") or {},
                     source_url_path=source_url_path,
+                    states_map=self.get_states_map(),
                 )
                 if not dry_run:
                     await self.async_save_dashboard_config(url_path, translated_cfg)
                     target["last_sync"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     target["last_status"] = "ok"
                     target["last_error"] = None
-                    target["last_untranslated_count"] = report["untranslated_count"]
+                    target["last_untranslated_count"] = report["total_missing_count"]
                     await self.store.async_save()
                     await self.store.async_add_log(
                         "info",
@@ -211,7 +239,8 @@ class DashboardTranslatorCoordinator:
                             f"Synced ({trigger}): {report['translated_hits']} strings, "
                             f"{report['entity_hits']} entity names, "
                             f"{report['nav_rewrites']} nav links "
-                            f"({report['untranslated_count']} missing)"
+                            f"({report['untranslated_count']} missing strings, "
+                            f"{report['untranslated_entities_count']} missing entities)"
                         ),
                         target=url_path,
                     )

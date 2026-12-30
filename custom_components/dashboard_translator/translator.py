@@ -95,12 +95,15 @@ def extract_translatable_items(
     for eid, contexts in entities_map.items():
         tr = entity_names.get(eid, "")
         st = states_map.get(eid) or {}
+        friendly_name = (st.get("friendly_name") or "").strip()
+        fallback_tr = translations.get(friendly_name, "").strip() if friendly_name else ""
         entities_list.append(
             {
                 "entity_id": eid,
-                "friendly_name": st.get("friendly_name", ""),
+                "friendly_name": friendly_name,
                 "translation": tr,
-                "translated": bool(tr.strip()),
+                "fallback_translation": fallback_tr,
+                "translated": bool(tr.strip() or fallback_tr),
                 "contexts": sorted(contexts)[:4],
             }
         )
@@ -134,14 +137,27 @@ def translate_dashboard(
     translations: dict[str, str],
     entity_names: dict[str, str],
     source_url_path: str | None = None,
+    states_map: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return (translated_config, report) from source_config."""
     source_slug = source_url_path or "lovelace"
+    states_map = states_map or {}
     out = copy.deepcopy(source_config)
     translated_hits = 0
     untranslated: set[str] = set()
+    untranslated_entities: set[str] = set()
     entity_hits = 0
     nav_rewrites = 0
+
+    def resolve_entity_name(eid: str) -> str:
+        direct = entity_names.get(eid, "").strip()
+        if direct:
+            return direct
+        st = states_map.get(eid) or {}
+        friendly = (st.get("friendly_name") or "").strip()
+        if friendly:
+            return translations.get(friendly, "").strip()
+        return ""
 
     def walk(node: Any, parent_key: str | None = None) -> Any:
         nonlocal translated_hits, entity_hits, nav_rewrites
@@ -150,11 +166,12 @@ def translate_dashboard(
             new_list = []
             for item in node:
                 if isinstance(item, str) and parent_key == "entities" and "." in item:
-                    ename = entity_names.get(item, "").strip()
+                    ename = resolve_entity_name(item)
                     if ename:
                         entity_hits += 1
                         new_list.append({"entity": item, "name": ename})
                     else:
+                        untranslated_entities.add(item)
                         new_list.append(item)
                 else:
                     new_list.append(walk(item, parent_key=parent_key))
@@ -185,10 +202,12 @@ def translate_dashboard(
 
         ent = node.get("entity")
         if isinstance(ent, str) and "." in ent and not node.get("name"):
-            ename = entity_names.get(ent, "").strip()
+            ename = resolve_entity_name(ent)
             if ename:
                 node["name"] = ename
                 entity_hits += 1
+            else:
+                untranslated_entities.add(ent)
 
         for k, v in list(node.items()):
             if k == "visibility":
@@ -210,6 +229,9 @@ def translate_dashboard(
         "nav_rewrites": nav_rewrites,
         "untranslated_count": len(untranslated),
         "untranslated": sorted(untranslated),
+        "untranslated_entities_count": len(untranslated_entities),
+        "untranslated_entities": sorted(untranslated_entities),
+        "total_missing_count": len(untranslated) + len(untranslated_entities),
     }
     return out, report
 

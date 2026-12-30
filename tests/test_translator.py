@@ -192,6 +192,96 @@ def test_translate_dashboard_rewrites_strings_entities_and_paths() -> None:
     assert report["nav_rewrites"] == 1
     assert report["untranslated"] == ["Hallway"]
     assert report["untranslated_count"] == 1
+    assert report["untranslated_entities"] == []
+    assert report["untranslated_entities_count"] == 0
+    assert report["total_missing_count"] == 1
+
+
+def test_translate_dashboard_auto_name_fallback_and_missing_entities() -> None:
+    cfg = {
+        "views": [
+            {
+                "title": "Climate",
+                "path": "climate",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {"type": "tile", "entity": "climate.bedroom_1_thermostat"},
+                            {"type": "tile", "entity": "climate.kitchen_thermostat"},
+                            {"type": "tile", "entity": "climate.laundry_thermostat"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    states = {
+        "climate.bedroom_1_thermostat": {"friendly_name": "Bedroom 1 Thermostat"},
+        "climate.kitchen_thermostat": {"friendly_name": "Kitchen Thermostat"},
+        "climate.laundry_thermostat": {"friendly_name": "Laundry Thermostat"},
+    }
+    translated, report = translator.translate_dashboard(
+        cfg,
+        target_url_path="lovelace-de",
+        translations={
+            "Climate": "Klima",
+            "Bedroom 1 Thermostat": "Schlafzimmer 1 Thermostat",
+            "Kitchen Thermostat": "Küche Thermostat (Fallback)",
+        },
+        entity_names={
+            "climate.kitchen_thermostat": "Küche",
+        },
+        states_map=states,
+    )
+
+    cards = translated["views"][0]["sections"][0]["cards"]
+    # Inherited from translations via HA friendly_name
+    assert cards[0]["name"] == "Schlafzimmer 1 Thermostat"
+    # Explicit entity_names override wins over friendly_name fallback
+    assert cards[1]["name"] == "Küche"
+    # Untranslated entity has no name injected and is reported
+    assert "name" not in cards[2]
+
+    assert report["entity_hits"] == 2
+    assert report["untranslated_entities"] == ["climate.laundry_thermostat"]
+    assert report["untranslated_entities_count"] == 1
+    assert report["total_missing_count"] == 1
+
+
+def test_extract_translatable_items_fallback_translation() -> None:
+    cfg = {
+        "views": [
+            {
+                "title": "Climate",
+                "path": "climate",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {"type": "tile", "entity": "climate.bedroom_1_thermostat"},
+                            {"type": "tile", "entity": "climate.guest_room_thermostat"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    res = translator.extract_translatable_items(
+        cfg,
+        translations={"Bedroom 1 Thermostat": "Termostato Dormitorio 1"},
+        entity_names={},
+        states_map={
+            "climate.bedroom_1_thermostat": {"friendly_name": "Bedroom 1 Thermostat"},
+        },
+    )
+    by_id = {e["entity_id"]: e for e in res["entities"]}
+    assert by_id["climate.bedroom_1_thermostat"]["fallback_translation"] == "Termostato Dormitorio 1"
+    assert by_id["climate.bedroom_1_thermostat"]["translated"] is True
+    assert by_id["climate.guest_room_thermostat"]["friendly_name"] == ""
+    assert by_id["climate.guest_room_thermostat"]["translated"] is False
+    assert res["stats"]["entities_translated"] == 1
+    assert res["stats"]["entities_missing"] == 1
 
 
 def test_parse_bulk_translations_json_and_fences() -> None:
