@@ -88,6 +88,7 @@ def _load_coordinator_module():
 
 
 coord_mod = _load_coordinator_module()
+storage_mod = sys.modules["dashboard_translator_testpkg.storage"]
 
 
 class _FakeDashboard:
@@ -270,3 +271,57 @@ async def test_sync_rejects_source_target_collision() -> None:
 
     with pytest.raises(ValueError, match="cannot be the same"):
         await coord.async_sync_target("custom-main")
+
+
+async def test_store_update_dictionary_behaviors() -> None:
+    store = storage_mod.TranslatorStore(_make_hass({}))
+    store.state = {
+        "source_url_path": None,
+        "ai_task_entity_id": "",
+        "targets": [
+            {
+                "url_path": "lovelace-es",
+                "language": "es",
+                "language_name": "Spanish",
+                "translations": {"Home": "Inicio", "Lights": "Luces"},
+                "entity_names": {"climate.kitchen": "Cocina"},
+            }
+        ],
+        "logs": [],
+    }
+
+    # delete_empty=False (JSON import) ignores blank values without wiping existing entries
+    await store.async_update_dictionary(
+        "lovelace-es",
+        translations={"Home": "  ", "Climate": "Clima"},
+        replace=False,
+        delete_empty=False,
+    )
+    t = store.get_target("lovelace-es")
+    assert t["translations"] == {"Home": "Inicio", "Lights": "Luces", "Climate": "Clima"}
+
+    # delete_empty=True (inline editor) removes cleared keys
+    await store.async_update_dictionary(
+        "lovelace-es",
+        translations={"Lights": ""},
+        replace=False,
+        delete_empty=True,
+    )
+    assert t["translations"] == {"Home": "Inicio", "Climate": "Clima"}
+
+    # replace=True replaces existing dictionary
+    await store.async_update_dictionary(
+        "lovelace-es",
+        translations={"Only": "Solo"},
+        replace=True,
+        delete_empty=True,
+    )
+    assert t["translations"] == {"Only": "Solo"}
+
+    # Exceeding max_entries raises ValueError
+    with pytest.raises(ValueError, match="Too many translations entries"):
+        await store.async_update_dictionary(
+            "lovelace-es",
+            translations={"a": "1", "b": "2"},
+            max_entries=1,
+        )

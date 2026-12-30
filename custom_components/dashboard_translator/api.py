@@ -15,7 +15,6 @@ from .coordinator import DashboardTranslatorCoordinator
 from .translator import auto_translate_batch, parse_bulk_translations
 
 _LOGGER = logging.getLogger(__name__)
-MAX_DICTIONARY_ENTRIES = 5000
 MAX_AUTO_TRANSLATE_ITEMS = 500
 
 
@@ -28,6 +27,18 @@ def _require_admin(request: web.Request) -> web.Response | None:
 
 def _get_coordinator(hass: HomeAssistant) -> DashboardTranslatorCoordinator:
     return hass.data[DOMAIN]["coordinator"]
+
+
+def _resolve_admin_and_target(
+    request: web.Request, url_path: str
+) -> tuple[DashboardTranslatorCoordinator, dict[str, Any]] | web.Response:
+    if denied := _require_admin(request):
+        return denied
+    coord = _get_coordinator(request.app["hass"])
+    target = coord.store.get_target(url_path)
+    if target is None:
+        return web.json_response({"error": "Target not found"}, status=404)
+    return coord, target
 
 
 class StateView(HomeAssistantView):
@@ -131,12 +142,10 @@ class TargetItemView(HomeAssistantView):
     requires_auth = True
 
     async def patch(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
-        coord = _get_coordinator(request.app["hass"])
-        target = coord.store.get_target(url_path)
-        if target is None:
-            return self.json({"error": "Target not found"}, status_code=404)
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
+        coord, target = resolved
         body = await request.json()
         if "auto_sync" in body:
             target["auto_sync"] = bool(body["auto_sync"])
@@ -181,46 +190,21 @@ class TargetTranslationsView(HomeAssistantView):
     requires_auth = True
 
     async def post(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
-        coord = _get_coordinator(request.app["hass"])
-        target = coord.store.get_target(url_path)
-        if target is None:
-            return self.json({"error": "Target not found"}, status_code=404)
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
+        coord, _ = resolved
         body = await request.json()
-        replace = bool(body.get("replace", False))
-
-        if isinstance(body.get("translations"), dict):
-            if len(body["translations"]) > MAX_DICTIONARY_ENTRIES:
-                return self.json(
-                    {"error": f"Too many translation entries (max {MAX_DICTIONARY_ENTRIES})"},
-                    status_code=400,
-                )
-            dst = {} if replace else dict(target.get("translations") or {})
-            for k, v in body["translations"].items():
-                val = str(v).strip()
-                if val:
-                    dst[str(k)] = val
-                elif str(k) in dst:
-                    del dst[str(k)]
-            target["translations"] = dst
-
-        if isinstance(body.get("entity_names"), dict):
-            if len(body["entity_names"]) > MAX_DICTIONARY_ENTRIES:
-                return self.json(
-                    {"error": f"Too many entity name entries (max {MAX_DICTIONARY_ENTRIES})"},
-                    status_code=400,
-                )
-            dst_e = {} if replace else dict(target.get("entity_names") or {})
-            for k, v in body["entity_names"].items():
-                val = str(v).strip()
-                if val:
-                    dst_e[str(k)] = val
-                elif str(k) in dst_e:
-                    del dst_e[str(k)]
-            target["entity_names"] = dst_e
-
-        await coord.store.async_save()
+        try:
+            await coord.store.async_update_dictionary(
+                url_path,
+                translations=body.get("translations"),
+                entity_names=body.get("entity_names"),
+                replace=bool(body.get("replace", False)),
+                delete_empty=True,
+            )
+        except ValueError as err:
+            return self.json({"error": str(err)}, status_code=400)
         return self.json({"ok": True})
 
 
@@ -230,11 +214,9 @@ class TargetBulkParseView(HomeAssistantView):
     requires_auth = True
 
     async def post(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
-        coord = _get_coordinator(request.app["hass"])
-        if coord.store.get_target(url_path) is None:
-            return self.json({"error": "Target not found"}, status_code=404)
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
         body = await request.json()
         expected = body.get("expected_keys") if isinstance(body.get("expected_keys"), list) else None
         parsed = parse_bulk_translations(str(body.get("text") or ""), expected_keys=expected)
@@ -247,13 +229,11 @@ class TargetAutoTranslateView(HomeAssistantView):
     requires_auth = True
 
     async def post(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
+        coord, target = resolved
         hass: HomeAssistant = request.app["hass"]
-        coord = _get_coordinator(hass)
-        target = coord.store.get_target(url_path)
-        if target is None:
-            return self.json({"error": "Target not found"}, status_code=404)
         body = await request.json()
         items = body.get("items") or {}
         if not isinstance(items, dict) or not items:
@@ -303,12 +283,10 @@ class TargetExportImportView(HomeAssistantView):
     requires_auth = True
 
     async def get(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
-        coord = _get_coordinator(request.app["hass"])
-        target = coord.store.get_target(url_path)
-        if target is None:
-            return self.json({"error": "Target not found"}, status_code=404)
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
+        _, target = resolved
         return self.json(
             {
                 "url_path": url_path,
@@ -320,32 +298,21 @@ class TargetExportImportView(HomeAssistantView):
         )
 
     async def post(self, request: web.Request, url_path: str) -> web.Response:
-        if denied := _require_admin(request):
-            return denied
-        coord = _get_coordinator(request.app["hass"])
-        target = coord.store.get_target(url_path)
-        if target is None:
-            return self.json({"error": "Target not found"}, status_code=404)
+        resolved = _resolve_admin_and_target(request, url_path)
+        if isinstance(resolved, web.Response):
+            return resolved
+        coord, _ = resolved
         body: dict[str, Any] = await request.json()
-        if isinstance(body.get("translations"), dict):
-            if len(body["translations"]) > MAX_DICTIONARY_ENTRIES:
-                return self.json(
-                    {"error": f"Too many translation entries (max {MAX_DICTIONARY_ENTRIES})"},
-                    status_code=400,
-                )
-            target.setdefault("translations", {}).update(
-                {str(k): str(v).strip() for k, v in body["translations"].items() if str(v).strip()}
+        try:
+            await coord.store.async_update_dictionary(
+                url_path,
+                translations=body.get("translations"),
+                entity_names=body.get("entity_names"),
+                replace=False,
+                delete_empty=False,
             )
-        if isinstance(body.get("entity_names"), dict):
-            if len(body["entity_names"]) > MAX_DICTIONARY_ENTRIES:
-                return self.json(
-                    {"error": f"Too many entity name entries (max {MAX_DICTIONARY_ENTRIES})"},
-                    status_code=400,
-                )
-            target.setdefault("entity_names", {}).update(
-                {str(k): str(v).strip() for k, v in body["entity_names"].items() if str(v).strip()}
-            )
-        await coord.store.async_save()
+        except ValueError as err:
+            return self.json({"error": str(err)}, status_code=400)
         await coord.store.async_add_log("info", "Imported dictionary JSON", target=url_path)
         return self.json({"ok": True})
 

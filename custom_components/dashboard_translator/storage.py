@@ -12,6 +12,7 @@ from homeassistant.helpers.storage import Store
 from .const import DEFAULT_AUTO_SYNC, STORAGE_KEY, STORAGE_VERSION
 
 MAX_LOGS = 50
+MAX_DICTIONARY_ENTRIES = 5000
 
 
 def _now_iso() -> str:
@@ -103,6 +104,39 @@ class TranslatorStore:
             "last_untranslated_count": 0,
         }
         self.state["targets"].append(target)
+        await self.async_save()
+        return target
+
+    async def async_update_dictionary(
+        self,
+        url_path: str,
+        translations: dict[str, Any] | None = None,
+        entity_names: dict[str, Any] | None = None,
+        *,
+        replace: bool = False,
+        delete_empty: bool = True,
+        max_entries: int = MAX_DICTIONARY_ENTRIES,
+    ) -> dict[str, Any]:
+        """Sanitize, validate, and merge translation/entity dictionaries for a target."""
+        target = self.get_target(url_path)
+        if target is None:
+            raise KeyError(f"Target '{url_path}' not found")
+
+        for field, updates in (("translations", translations), ("entity_names", entity_names)):
+            if not isinstance(updates, dict):
+                continue
+            if len(updates) > max_entries:
+                raise ValueError(f"Too many {field} entries (max {max_entries})")
+            dst = {} if replace else dict(target.get(field) or {})
+            for k, v in updates.items():
+                key = str(k)
+                val = str(v).strip()
+                if val:
+                    dst[key] = val
+                elif delete_empty and key in dst:
+                    del dst[key]
+            target[field] = dst
+
         await self.async_save()
         return target
 
