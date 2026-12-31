@@ -91,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         frontend_url_path=PANEL_URL_PATH,
         sidebar_title=sidebar_title if show_in_sidebar else None,
         sidebar_icon=PANEL_ICON if show_in_sidebar else None,
-        module_url=f"{STATIC_URL_PATH}/panel.js?v=0.0.1",
+        module_url=f"{STATIC_URL_PATH}/panel.js?v=0.0.2",
         require_admin=True,
     )
 
